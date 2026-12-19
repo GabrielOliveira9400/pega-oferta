@@ -79,7 +79,8 @@ if (producao && !fs.existsSync(path.join(raiz, ".next", "BUILD_ID"))) {
 console.log(
   `[tudo] Subindo pega-oferta ${producao ? "(PRODUCAO)" : "(desenvolvimento)"}: Web + WhatsApp QR + Coletor 20s + Piloto Automatico...`
 );
-subir("web", "npm", ["run", producao ? "start" : "dev"], raiz);
+// O painel tambem volta sozinho se cair: o Piloto Automatico e os envios rodam dentro dele.
+subir("web", "npm", ["run", producao ? "start" : "dev"], raiz, true);
 
 // No Mac, o computador dormindo derruba o WhatsApp e para tudo. Enquanto o pega estiver rodando,
 // o caffeinate impede o Mac de dormir sozinho (a tela ainda apaga). PEGA_DEIXAR_DORMIR=1 desliga.
@@ -110,14 +111,20 @@ async function rodarColetorContinuo() {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-pega-segredo": SEGREDO },
       body: JSON.stringify({ automatico: true }),
+      // Sem limite, um pedido pendurado travaria o coletor para sempre (coletandoFontes ficaria true)
+      signal: AbortSignal.timeout(120_000),
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      console.log(`[coletor-20s] painel respondeu HTTP ${res.status}`);
+      return;
+    }
     const out = await res.json().catch(() => ({}));
     if (out?.novas > 0) {
       console.log(`[coletor-20s] +${out.novas} novas ofertas (${out.duplicadas || 0} duplicadas barradas)`);
     }
-  } catch {
-    /* servidor ainda subindo */
+  } catch (err) {
+    // Servidor ainda subindo (conexao recusada) e normal; o resto vai pro log
+    if (err?.name === "TimeoutError") console.log("[coletor-20s] a coleta passou de 2 min e foi cancelada");
   } finally {
     coletandoFontes = false;
   }

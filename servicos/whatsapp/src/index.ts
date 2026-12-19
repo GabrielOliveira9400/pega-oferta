@@ -1,7 +1,7 @@
 /**
  * Servico local de WhatsApp do pega-oferta (Baileys por QR Code) - v3.0 Multi-Instancia
  *
- * - Suporta multiplas contas/numeros de WhatsApp simultaneos ("principal" em .sessao/, extras em .sessao-<id>/)
+ * - Suporta multiplas contas/numeros de WhatsApp simultaneos ("principal" em dados/whatsapp/.sessao/, extras em .sessao-<id>/)
  * - Cache de grupos em memoria por instancia (TTL 5 min + pre-aquecimento ao conectar) -> abertura instantanea!
  * - Persiste grupos espelhados em .espelho.json e registro de instancias em .instancias.json
  * - GET  /status           -> estado da principal + lista completa de instancias
@@ -35,8 +35,51 @@ import QRCode from "qrcode";
 const HOST = process.env.WHATSAPP_HOST || "127.0.0.1";
 const PORT = Number(process.env.WHATSAPP_PORT) || 4320;
 const APP_URL = (process.env.APP_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
-const ESPELHO_FILE = path.resolve(process.cwd(), ".espelho.json");
-const INSTANCIAS_FILE = path.resolve(process.cwd(), ".instancias.json");
+const PASTA_WA = pastaWhatsapp();
+const ESPELHO_FILE = path.join(PASTA_WA, ".espelho.json");
+const INSTANCIAS_FILE = path.join(PASTA_WA, ".instancias.json");
+
+/**
+ * Sessoes do WhatsApp, grupos espelhados e instancias ficam em dados/whatsapp (respeita PEGA_DADOS_DIR),
+ * junto do banco: entram no backup da pasta dados e no volume do Docker. Quem tinha tudo em
+ * servicos/whatsapp tem os arquivos movidos na primeira vez (sem precisar ler o QR de novo).
+ * A pasta e so do dono da maquina (0700): as credenciais do WhatsApp ficam ali.
+ */
+function pastaWhatsapp(): string {
+  const destino = path.join(dirDados(), "whatsapp");
+  const jaExistia = fsSync.existsSync(destino);
+  fsSync.mkdirSync(destino, { recursive: true, mode: 0o700 });
+  try {
+    if (process.platform !== "win32") fsSync.chmodSync(destino, 0o700);
+  } catch {
+    /* sem permissao para mudar: segue */
+  }
+  if (jaExistia) return destino;
+  const antiga = process.cwd();
+  let nomes: string[] = [];
+  try {
+    nomes = fsSync
+      .readdirSync(antiga)
+      .filter((n) => n === ".sessao" || n.startsWith(".sessao-") || n === ".espelho.json" || n === ".instancias.json");
+  } catch {
+    /* pasta antiga ilegivel: comeca do zero */
+  }
+  for (const nome of nomes) {
+    try {
+      fsSync.renameSync(path.join(antiga, nome), path.join(destino, nome));
+    } catch {
+      // Outro disco (rename nao atravessa): copia e so depois apaga o original
+      try {
+        fsSync.cpSync(path.join(antiga, nome), path.join(destino, nome), { recursive: true });
+        fsSync.rmSync(path.join(antiga, nome), { recursive: true, force: true });
+      } catch (err) {
+        console.error(`[pega-oferta/whatsapp] nao consegui mover ${nome} para ${destino}:`, err);
+      }
+    }
+  }
+  if (nomes.length) console.log(`[pega-oferta/whatsapp] sessoes movidas para ${destino}`);
+  return destino;
+}
 const CACHE_GRUPOS_TTL_MS = 5 * 60_000;
 
 /**
@@ -159,8 +202,8 @@ function lembrarId(conjunto: Set<string>, id: string) {
 
 function dirDaInstancia(id: string): string {
   return id === "principal"
-    ? path.resolve(process.cwd(), ".sessao")
-    : path.resolve(process.cwd(), `.sessao-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`);
+    ? path.join(PASTA_WA, ".sessao")
+    : path.join(PASTA_WA, `.sessao-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`);
 }
 
 function criarRegistroInstancia(id: string, nome?: string): InstanciaWa {

@@ -406,12 +406,12 @@ O WhatsApp por QR precisa de uma máquina ligada o tempo todo: seu computador ou
 - **"O link dessa oferta não tem a SUA tag":** a tag daquela loja está vazia ou incompleta em **Contas de Afiliado** (no Mercado Livre precisa do `matt_word` e do `matt_tool`).
 - **"Endereço não permitido":** você abriu o painel por um domínio ou IP que não está em `NEXT_PUBLIC_APP_URL` / `PEGA_HOSTS_PERMITIDOS` no `.env`.
 - **Esqueci a senha:** `npm run resetar-conta` na pasta do pega-oferta e crie a conta de novo em `/instalar`.
-- **Começar do zero:** pare o sistema e apague a pasta `dados/`. Para desconectar o WhatsApp, apague `servicos/whatsapp/.sessao*`.
+- **Começar do zero:** pare o sistema e apague a pasta `dados/`. Para desconectar o WhatsApp, apague `dados/whatsapp/.sessao*`.
 - **Logo:** os arquivos ficam em `marca/` (símbolo em SVG) e `docs/` (PNG claro e escuro).
 
 ## Privacidade
 
-- Tudo fica na pasta `dados/` (SQLite) e as sessões do WhatsApp em `servicos/whatsapp/.sessao*`. As duas estão no `.gitignore`.
+- Tudo fica na pasta `dados/` (SQLite), inclusive as sessões do WhatsApp (`dados/whatsapp/`). Versões antigas guardavam as sessões em `servicos/whatsapp/.sessao*`: elas são movidas sozinhas na primeira vez. Nada disso vai para o Git (`.gitignore`).
 - Senha com `scrypt` e sessão em cookie `HttpOnly` assinado. Toda a API exige login ou token.
 - Painel, coletor e WhatsApp conversam com um segredo local (`dados/segredo-interno`), que nunca sai da sua máquina.
 - Nenhum dado, token ou link de afiliado vai para servidor de terceiro.

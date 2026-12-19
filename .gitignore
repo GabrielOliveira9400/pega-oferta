@@ -20,3 +20,4 @@ servicos/whatsapp/.instancias.json
 servicos/whatsapp/.sessao-*/
 dados/mercado-livre/
 dados/whatsapp-quedas.log
+dados/whatsapp/

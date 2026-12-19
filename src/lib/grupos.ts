@@ -664,9 +664,10 @@ function redeLiberada(jid: string): boolean {
 /** Manda agora: uma oferta especifica ou as proximas N da fila do grupo. */
 export async function enviarDoGrupo(
   jid: string,
-  opcoes: { ofertaId?: string; quantidade?: number } = {}
+  opcoes: { ofertaId?: string; quantidade?: number; continuarCiclo?: boolean } = {}
 ): Promise<{ enviadas: number; detalhe: string }> {
   const db = getDbGrupos();
+  const inicio = new Date().toISOString();
   const g = grupoPorJid(jid);
   if (!g) return { enviadas: 0, detalhe: "Grupo nao encontrado." };
   triarGrupo(jid);
@@ -700,11 +701,23 @@ export async function enviarDoGrupo(
       break;
     }
   }
-  // Barrado so pelo intervalo e nada saiu: nao conta como rodada, tenta de novo assim que liberar.
-  if (enviadas > 0 || !esperando) {
-    db.prepare("UPDATE grupos_auto SET ultimo_envio = ? WHERE jid = ?").run(new Date().toISOString(), jid);
+  // ultimo_envio marca o INICIO do ciclo (as ofertas deste ciclo contam a partir dele).
+  // Continuando um ciclo ja aberto, nao mexe. Barrado so pelo intervalo e nada saiu: nao abre ciclo,
+  // tenta de novo assim que liberar.
+  if (!opcoes.continuarCiclo && (enviadas > 0 || !esperando)) {
+    db.prepare("UPDATE grupos_auto SET ultimo_envio = ? WHERE jid = ?").run(inicio, jid);
   }
   return { enviadas, detalhe };
+}
+
+/** Ofertas que sairam (ou foram simuladas) para esse destino desde o inicio do ciclo. */
+function enviadasDesde(jid: string, desde: string): number {
+  if (!desde) return 0;
+  return (
+    getDbGrupos()
+      .prepare("SELECT COUNT(*) AS n FROM envios WHERE destino = ? AND status IN ('enviado', 'simulado') AND criado_em >= ?")
+      .get(jid, desde) as { n: number }
+  ).n;
 }
 
 let rodadaEmAndamento = false;
@@ -726,9 +739,14 @@ export async function rodadaDeEnvios(): Promise<{ postadas: number; notas: strin
     for (const g of listarGrupos()) {
       if (!g.ativo || g.modo !== "auto") continue;
       const ultimo = g.ultimo_envio ? Date.parse(g.ultimo_envio) : 0;
-      if (Date.now() - ultimo < g.intervalo_envio_min * 60_000) continue;
+      const cicloAberto = Date.now() - ultimo < g.intervalo_envio_min * 60_000;
+      // "N a cada M minutos": o intervalo anti-ban entre envios nao deixa sair as N de uma vez,
+      // entao o ciclo continua nas proximas rodadas (a cada 20s) ate completar as N.
+      const faltamNoCiclo = cicloAberto ? g.por_ciclo - enviadasDesde(g.jid, g.ultimo_envio) : g.por_ciclo;
+      if (faltamNoCiclo <= 0) continue;
       if (ehDestinoRede(g.jid) && !redeLiberada(g.jid)) continue;
-      const r = await enviarDoGrupo(g.jid);
+      const r = await enviarDoGrupo(g.jid, { quantidade: faltamNoCiclo, continuarCiclo: cicloAberto });
+      if (cicloAberto && !r.enviadas) continue;
       postadas += r.enviadas;
       if (r.enviadas || r.detalhe) notas.push(`${g.nome || "grupo"}: ${r.enviadas}${r.enviadas ? "" : ` (${r.detalhe})`}`);
     }
