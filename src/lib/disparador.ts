@@ -189,18 +189,33 @@ async function enviarParaConexao(
     }
 
     if (conexao.tipo === "whatsapp_baileys") {
-      const base = (conexao.endpoint || process.env.WHATSAPP_URL || "http://127.0.0.1:4320").replace(/\/+$/, "");
+      const servicoLocal = (process.env.WHATSAPP_URL || "http://127.0.0.1:4320").replace(/\/+$/, "");
+      const base = (conexao.endpoint || servicoLocal).replace(/\/+$/, "");
       if (!conexao.destino) {
         return { ok: false, detalhe: "Informe o JID do grupo ou numero destino." };
       }
-      const res = await fetch(`${base}/enviar`, {
+      const corpo = {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...cabecalhosWhatsapp(conexao.token),
-        },
         body: JSON.stringify({ destino: conexao.destino, texto: mensagem, imagem_url: imagemUrl }),
-      });
+      };
+      let res: Response;
+      if (base === servicoLocal) {
+        // Servico do WhatsApp desta maquina: autentica com o segredo interno (ou o token da conexao)
+        res = await fetch(`${base}/enviar`, {
+          ...corpo,
+          headers: { "Content-Type": "application/json", ...cabecalhosWhatsapp(conexao.token) },
+        });
+      } else {
+        // Outro endereco: o segredo interno nunca sai desta maquina. Vai so o token da propria conexao,
+        // e o endereco passa pela mesma checagem das outras conexoes (nada de rede interna).
+        if (!conexao.token?.trim()) {
+          return { ok: false, detalhe: "Informe o token do servico Baileys desse endereco." };
+        }
+        res = await fetchConexao(`${base}/enviar`, {
+          ...corpo,
+          headers: { "Content-Type": "application/json", "x-whatsapp-token": conexao.token.trim() },
+        });
+      }
       if (!res.ok) {
         return { ok: false, detalhe: `Servico Baileys retornou HTTP ${res.status}.` };
       }

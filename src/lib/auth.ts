@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { cookies, headers } from "next/headers";
 import { gerarId, getDb, salvarConfigOperacao } from "./db";
 
@@ -104,36 +106,130 @@ function lerTokenSessao(valor: string): string | null {
   }
 }
 
-// Tentativas de senha erradas por e-mail: 8 erros seguidos travam esse e-mail por 15 minutos.
+// Travas de login (ficam so na memoria do servidor):
+// - por e-mail + IP: 8 senhas erradas seguidas travam essa combinacao por 15 minutos. Assim quem
+//   so conhece o seu e-mail nao consegue te trancar para fora do seu proprio IP;
+// - por IP: 30 tentativas erradas (com qualquer e-mail, inclusive inexistente) travam o IP por 15 minutos.
+// Quando os mapas enchem, sai so a entrada mais antiga: nunca zera todos os contadores de uma vez.
 const MAX_ERROS = 8;
+const MAX_ERROS_IP = 30;
 const TRAVA_MS = 15 * 60_000;
+const MAX_ENTRADAS = 5000;
 const errosLogin = new Map<string, { n: number; ate: number }>();
+const errosPorIp = new Map<string, { n: number; ate: number }>();
 
-/** Segundos que faltam para poder tentar de novo (0 = pode tentar). */
-export function loginTravado(email: string): number {
-  const e = errosLogin.get(email.trim().toLowerCase());
+/**
+ * IP de quem fez o pedido. O painel so escuta em 127.0.0.1, entao de fora ele so e alcancado pelo
+ * proxy (Caddy/Nginx), que acrescenta o IP real no fim do X-Forwarded-For. Sem proxy: "local".
+ */
+export function ipDoCliente(cab: { get(nome: string): string | null }): string {
+  const xff = (cab.get("x-forwarded-for") || "").split(",").pop()?.trim();
+  return xff || (cab.get("x-real-ip") || "").trim() || "local";
+}
+
+function chaveLogin(email: string, ip: string): string {
+  return `${email.trim().toLowerCase()}|${ip}`;
+}
+
+function segundosTravado(mapa: Map<string, { n: number; ate: number }>, chave: string): number {
+  const e = mapa.get(chave);
   if (!e || e.ate <= Date.now()) return 0;
   return Math.ceil((e.ate - Date.now()) / 1000);
 }
 
-function registrarTentativa(email: string, ok: boolean) {
-  const chave = email.trim().toLowerCase();
+function contarErro(mapa: Map<string, { n: number; ate: number }>, chave: string, limite: number) {
+  const e = mapa.get(chave) || { n: 0, ate: 0 };
+  e.n = e.ate && e.ate <= Date.now() ? 1 : e.n + 1;
+  e.ate = e.n >= limite ? Date.now() + TRAVA_MS : 0;
+  if (e.ate) e.n = 0;
+  // Reinsere para a entrada ir para o fim (a mais antiga fica na frente e e a que sai)
+  mapa.delete(chave);
+  mapa.set(chave, e);
+  while (mapa.size > MAX_ENTRADAS) {
+    const maisAntiga = mapa.keys().next().value;
+    if (maisAntiga === undefined) break;
+    mapa.delete(maisAntiga);
+  }
+}
+
+/** Segundos que faltam para poder tentar de novo (0 = pode tentar). */
+export function loginTravado(email: string, ip = "local"): number {
+  return Math.max(segundosTravado(errosPorIp, ip), segundosTravado(errosLogin, chaveLogin(email, ip)));
+}
+
+function registrarTentativa(email: string, ip: string, ok: boolean, emailExiste: boolean) {
   if (ok) {
-    errosLogin.delete(chave);
+    errosLogin.delete(chaveLogin(email, ip));
+    errosPorIp.delete(ip);
     return;
   }
-  const e = errosLogin.get(chave) || { n: 0, ate: 0 };
-  e.n = e.ate && e.ate <= Date.now() ? 1 : e.n + 1;
-  e.ate = e.n >= MAX_ERROS ? Date.now() + TRAVA_MS : 0;
-  if (e.ate) e.n = 0;
-  errosLogin.set(chave, e);
-  if (errosLogin.size > 5000) errosLogin.clear();
+  contarErro(errosPorIp, ip, MAX_ERROS_IP);
+  // E-mail que nao existe so conta para o IP: nao enche o mapa com e-mails inventados
+  if (emailExiste) contarErro(errosLogin, chaveLogin(email, ip), MAX_ERROS);
 }
 
 export function estaInstalado(): boolean {
   const db = getDbAuth();
   const row = db.prepare("SELECT COUNT(*) as total FROM usuarios").get() as { total: number };
   return row.total > 0;
+}
+
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+/**
+ * O pedido chegou direto nesta maquina (sem proxy no caminho)? E o caso de quem abre
+ * http://localhost:3000 no proprio computador ou por tunel SSH. Sem proxy, o proprio Next preenche
+ * o X-Forwarded-For com o endereco da conexao (127.0.0.1). Pelo Caddy/Cloudflare ele traz o IP
+ * de quem esta do outro lado.
+ */
+export function pedidoLocal(cab: { get(nome: string): string | null }): boolean {
+  if (cab.get("x-real-ip") || cab.get("forwarded") || cab.get("cf-connecting-ip")) return false;
+  const saltos = (cab.get("x-forwarded-for") || "").split(",").map((v) => v.trim()).filter(Boolean);
+  if (!saltos.every((ip) => LOOPBACK.has(ip))) return false;
+  const host = (cab.get("host") || "").trim().toLowerCase().replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+  return host === "localhost" || host === "127.0.0.1" || host === "::1";
+}
+
+function arquivoCodigoInstalacao(): string {
+  return path.join(process.env.PEGA_DADOS_DIR?.trim() || path.join(process.cwd(), "dados"), "codigo-instalacao");
+}
+
+/**
+ * Codigo de uso unico para criar a conta quando o painel e aberto de fora (dominio, IP).
+ * Fica em dados/codigo-instalacao (so o dono da maquina le) e aparece no log do servidor.
+ * Sem ele, quem achasse o painel antes de voce poderia criar a conta.
+ */
+export function codigoInstalacao(): string {
+  const arquivo = arquivoCodigoInstalacao();
+  try {
+    const lido = fs.readFileSync(arquivo, "utf8").trim();
+    if (lido) return lido;
+  } catch {
+    /* ainda nao existe */
+  }
+  const novo = crypto.randomBytes(6).toString("hex").toUpperCase();
+  fs.mkdirSync(path.dirname(arquivo), { recursive: true });
+  fs.writeFileSync(arquivo, novo, { mode: 0o600 });
+  console.log(
+    `[pega-oferta] Codigo para criar a conta pelo navegador: ${novo} (tambem em ${arquivo}). ` +
+      "Abrindo por http://localhost:3000 ou tunel SSH ele nao e pedido."
+  );
+  return novo;
+}
+
+export function conferirCodigoInstalacao(codigo: string | undefined): boolean {
+  const esperado = codigoInstalacao();
+  const a = crypto.createHash("sha256").update((codigo || "").trim().toUpperCase()).digest();
+  const b = crypto.createHash("sha256").update(esperado).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function apagarCodigoInstalacao() {
+  try {
+    fs.unlinkSync(arquivoCodigoInstalacao());
+  } catch {
+    /* ja nao existe */
+  }
 }
 
 export function criarContaInicial(dados: {
@@ -154,10 +250,11 @@ export function criarContaInicial(dados: {
   ).run(id, nome, operacao, email, hashSenha(dados.senha), criadoEm);
 
   salvarConfigOperacao({ nome_vitrine: operacao });
+  apagarCodigoInstalacao();
   return { id, nome, operacao, email, criado_em: criadoEm };
 }
 
-export function autenticarUsuario(email: string, senha: string): Usuario | null {
+export function autenticarUsuario(email: string, senha: string, ip = "local"): Usuario | null {
   const db = getDbAuth();
   const row = db
     .prepare("SELECT * FROM usuarios WHERE email = ? LIMIT 1")
@@ -165,14 +262,14 @@ export function autenticarUsuario(email: string, senha: string): Usuario | null 
     | (Usuario & { senha_hash: string })
     | undefined;
   if (!row) {
-    registrarTentativa(email, false);
+    registrarTentativa(email, ip, false, false);
     return null;
   }
   if (!conferirSenha(senha, row.senha_hash)) {
-    registrarTentativa(email, false);
+    registrarTentativa(email, ip, false, true);
     return null;
   }
-  registrarTentativa(email, true);
+  registrarTentativa(email, ip, true, true);
   return {
     id: row.id,
     nome: row.nome,

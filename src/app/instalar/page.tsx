@@ -13,13 +13,16 @@ export default function InstalarPage() {
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
   const [aceite, setAceite] = useState(false);
+  const [codigo, setCodigo] = useState("");
+  const [precisaCodigo, setPrecisaCodigo] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
 
   useEffect(() => {
     fetch("/api/auth")
       .then((r) => r.json())
-      .then((d: { instalado?: boolean; usuario?: unknown }) => {
+      .then((d: { instalado?: boolean; usuario?: unknown; precisa_codigo?: boolean }) => {
+        setPrecisaCodigo(Boolean(d.precisa_codigo));
         // Ja tem conta: logado segue pros passos da instalacao, deslogado vai entrar
         if (d.instalado) router.replace(d.usuario ? "/instalar/whatsapp" : "/entrar");
       })
@@ -34,7 +37,15 @@ export default function InstalarPage() {
       const res = await fetch("/api/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ acao: "instalar", nome, operacao, email, senha, aceite_termos: aceite }),
+        body: JSON.stringify({
+          acao: "instalar",
+          nome,
+          operacao,
+          email,
+          senha,
+          aceite_termos: aceite,
+          codigo_instalacao: codigo,
+        }),
       });
       const d = (await res.json().catch(() => ({}))) as { ok?: boolean; erro?: string };
       if (!res.ok || !d.ok) {
@@ -54,6 +65,24 @@ export default function InstalarPage() {
     >
       <form onSubmit={submit} className="ac-form">
         {erro && <p className="ac-aviso ac-aviso--erro">{erro}</p>}
+
+        {precisaCodigo && (
+          <label className="ac-campo">
+            <span className="ac-rotulo">Código de instalação</span>
+            <span className="ac-dica">
+              Como o painel foi aberto de fora do servidor, confirme que ele é seu. O código aparece no log do
+              servidor (<code>pm2 logs</code>) e no arquivo <code>dados/codigo-instalacao</code>.
+            </span>
+            <input
+              value={codigo}
+              onChange={(e) => setCodigo(e.target.value)}
+              className="ac-entrada"
+              autoComplete="off"
+              required
+              placeholder="Ex.: 3FA9C1B27E04"
+            />
+          </label>
+        )}
 
         <label className="ac-campo">
           <span className="ac-rotulo">Seu nome</span>

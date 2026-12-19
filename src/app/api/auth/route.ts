@@ -1,14 +1,19 @@
+import { headers } from "next/headers";
 import { NextResponse } from "next/server";
 import {
   atualizarPerfilUsuario,
   atualizarSenhaUsuario,
   autenticarUsuario,
+  codigoInstalacao,
+  conferirCodigoInstalacao,
   conferirSenhaUsuario,
   criarContaInicial,
   definirSessaoCookie,
   estaInstalado,
+  ipDoCliente,
   limparSessaoCookie,
   loginTravado,
+  pedidoLocal,
   resetarContaLocal,
   usuarioAtual,
 } from "@/lib/auth";
@@ -21,8 +26,12 @@ export async function GET() {
   const instalado = estaInstalado();
   const usuario = await usuarioAtual();
   const config = getConfigOperacao();
+  // Sem conta e aberto de fora: a tela de instalacao pede o codigo (e ele aparece no log do servidor)
+  const precisaCodigo = !instalado && !pedidoLocal(await headers());
+  if (precisaCodigo) codigoInstalacao();
   return NextResponse.json({
     instalado,
+    precisa_codigo: precisaCodigo,
     usuario,
     operacao: usuario?.operacao || config.nome_vitrine || "Pega Oferta",
   });
@@ -38,6 +47,7 @@ export async function POST(req: Request) {
     senha_atual?: string;
     nova_senha?: string;
     aceite_termos?: boolean;
+    codigo_instalacao?: string;
   };
 
   if (body.acao === "sair") {
@@ -50,6 +60,15 @@ export async function POST(req: Request) {
       return NextResponse.json(
         { erro: "Já existe uma conta cadastrada. Faça login em /entrar." },
         { status: 409 }
+      );
+    }
+    if (!pedidoLocal(await headers()) && !conferirCodigoInstalacao(body.codigo_instalacao)) {
+      return NextResponse.json(
+        {
+          erro:
+            "Código de instalação incorreto. Ele aparece no log do servidor (pm2 logs) e no arquivo dados/codigo-instalacao.",
+        },
+        { status: 403 }
       );
     }
     if (body.aceite_termos !== true) {
@@ -86,14 +105,15 @@ export async function POST(req: Request) {
     if (!body.email?.trim() || !body.senha) {
       return NextResponse.json({ erro: "Informe e-mail e senha." }, { status: 400 });
     }
-    const espera = loginTravado(body.email);
+    const ip = ipDoCliente(await headers());
+    const espera = loginTravado(body.email, ip);
     if (espera > 0) {
       return NextResponse.json(
         { erro: `Muitas tentativas erradas. Tente de novo em ${Math.ceil(espera / 60)} minuto(s).` },
         { status: 429 }
       );
     }
-    const usuario = autenticarUsuario(body.email, body.senha);
+    const usuario = autenticarUsuario(body.email, body.senha, ip);
     if (!usuario) {
       return NextResponse.json({ erro: "E-mail ou senha incorretos." }, { status: 401 });
     }

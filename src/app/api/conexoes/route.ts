@@ -33,8 +33,19 @@ export async function POST(req: Request) {
 
   if (existe) {
     // Token mascarado ou ausente = manter o que ja esta salvo
-    const tokenAtual = (db.prepare("SELECT token FROM conexoes WHERE id = ?").get(id) as { token: string }).token;
-    const tokenNovo = body.token === undefined || ehMascara(body.token) ? tokenAtual : (body.token || "").trim();
+    const atual = db.prepare("SELECT token, tipo, endpoint FROM conexoes WHERE id = ?").get(id) as {
+      token: string;
+      tipo: string;
+      endpoint: string;
+    };
+    // Mudou o endereco ou o tipo? O token salvo nao vai junto para o destino novo: tem que ser colado de novo.
+    const mesmoDestino = atual.tipo === body.tipo && (atual.endpoint || "") === (body.endpoint || "").trim();
+    const tokenNovo =
+      body.token === undefined || ehMascara(body.token)
+        ? mesmoDestino
+          ? atual.token
+          : ""
+        : (body.token || "").trim();
     db.prepare(`
       UPDATE conexoes SET
         nome = ?, tipo = ?, marca_id = ?, destino = ?, endpoint = ?, token = ?, instancia = ?, ativa = ?
